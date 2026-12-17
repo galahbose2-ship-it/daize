@@ -588,6 +588,7 @@ body{
 .vault-clue.locked span{background:var(--g200);color:var(--g500);}
 .vault-clue em{font-style:normal;font-size:.68rem;color:var(--warn);}
 .vault-mask{color:var(--g400);letter-spacing:.05em;}
+.vault-half{letter-spacing:.14em;color:var(--g600);}
 .vault-cfg-f select{width:100%;box-sizing:border-box;padding:.42rem .4rem;border:1.5px solid var(--card-border);border-radius:9px;font-size:.8rem;font-weight:700;background:var(--card);color:inherit;}
 [data-theme="dark"] .vault-best{background:linear-gradient(135deg,#3a2414,#4a2c14);color:#fdba74;border-color:#9a3412;}
 [data-theme="dark"] .vault-clue.new{background:#2a2416;}
@@ -1554,7 +1555,7 @@ let state=null,cu=null,cTab='';
 // 서버에서 마지막으로 받은 공유값 스냅샷 — 교사 저장 시 '바뀐 항목만' 쓰기 위해 사용
 let _syncedJSON=null, _sharedKeyList=null;
 // ── 앱 버전 & 변경 이력 (버전 올릴 때 여기만 수정하면 배지+알림 자동 반영)
-const APP_VERSION='6.33';
+const APP_VERSION='6.34';
 // 버전 비교 ('6.30' vs '6.4' 등) — a<b 이면 음수
 function cmpVer(a,b){
   const pa=String(a||'0').split('.').map(x=>parseInt(x)||0), pb=String(b||'0').split('.').map(x=>parseInt(x)||0);
@@ -1562,6 +1563,7 @@ function cmpVer(a,b){
   return 0;
 }
 const CHANGELOG={
+  '6.34':['🔐 황금 금고: 친구 도전 번호 절반 공개 옵션'],
   '6.33':['🔐 황금 금고 새 규칙: 맞은 개수 힌트 · 번호 숨김 · 🔥 최고 기록 · 📜 매일 단서 · 하루 20회'],
   '6.32':['🔐 황금 금고 규칙 업데이트: 8자리 · 시작 상금 1,500유로 · 참가비 80유로 · 하루 10회'],
   '6.31':['🔐 황금 금고 오픈! 7자리 비밀번호를 추리해 쌓인 상금을 가져가세요','⚡ 교사용 \'오늘 시세 지금 반영\' 버튼'],
@@ -3991,6 +3993,20 @@ function vaultMakeFresh(round,history,cfg){
           pot:c.base, status:'open', createdAt:Date.now(), createdDay:kst().toDateString(), tries:null, winner:null, solvedAt:null, paid:null,
           history:history||null, cfg:cfg||null};
 }
+// 번호 50% 공개: 자리까지 맞은 숫자(스트라이크)는 절대 보여주지 않고, 틀린 자리 중에서만 무작위로 최대 절반 공개
+// → 보이는 숫자는 정답 추리에 거의 도움이 안 됨. 기록마다 고정된 자리(기록 id로 섞음)라 새로고침해도 그대로
+function vaultPartial(t,code){
+  const g=vaultGuess(t), n=g.length;
+  if(!g||code.length!==n) return '*'.repeat(n||0);
+  const wrong=[]; for(let i=0;i<n;i++) if(g[i]!==code[i]) wrong.push(i);
+  let h=0; const sid=String(t.id||t.at||''); for(let i=0;i<sid.length;i++) h=(h*31+sid.charCodeAt(i))>>>0;
+  const rnd=()=>{ h=(h*1103515245+12345)>>>0; return h/4294967296; };
+  for(let i=wrong.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [wrong[i],wrong[j]]=[wrong[j],wrong[i]]; }
+  // 틀린 자리는 최소 1개 남겨서 숨김 → 가려진 자리 = 맞은 자리라는 것도 알 수 없게
+  const show=new Set(wrong.slice(0,Math.min(Math.floor(n/2),Math.max(0,wrong.length-1))));
+  let out=''; for(let i=0;i<n;i++) out+=show.has(i)?g[i]:'*';
+  return out;
+}
 function vaultResultChips(t,R){
   if(t.s===R.len) return '<span class="vault-chip win">🔓 성공</span>';
   if(R.hint==='s') return '<span class="vault-chip '+(t.s?'s':'out')+'">'+t.s+'개 맞음</span>';
@@ -4024,7 +4040,9 @@ function rVault(el){
   const left=Math.max(0,R.daily-used);
   const bal=(!isTeacher&&state.students&&state.students[myName])?(state.students[myName].bal||0):0;
   const players=new Set(tries.map(t=>t.n)).size;
-  const hidden=R.reveal==='hidden';
+  const hidden=R.reveal!=='all'; // 'hidden' 번호 숨김 · 'half' 50% 공개 · 'all' 전부 공개
+  const half=R.reveal==='half';
+  const codeForMask=half?vaultCode(v):'';
   const seeAll=isTeacher&&_vaultShowCode; // 교사: 정답 보기 켰을 때만 모든 번호 보임
   let h='';
 
@@ -4093,11 +4111,12 @@ function rVault(el){
       +vaultCfgField('vaultCfgDaily','하루 횟수','회',C.daily)
       +sel('vaultCfgDup','숫자 중복',[['1','허용'],['0','금지']],C.dup?'1':'0')
       +sel('vaultCfgHint','힌트',[['s','맞은 개수만'],['sb','스트라이크+볼']],C.hint)
-      +sel('vaultCfgReveal','공개 기록',[['hidden','번호 숨김'],['all','번호 공개']],C.reveal)
+      +sel('vaultCfgReveal','공개 기록',[['hidden','번호 숨김'],['half','번호 50% 공개'],['all','번호 공개']],C.reveal)
       +sel('vaultCfgClue','단서',[['daily','매일'],['2day','이틀마다'],['off','끄기']],C.clue)
       +'</div>'
-      +'<div style="font-size:.68rem;color:var(--g500);margin:.35rem 0 .45rem;line-height:1.5;">참가비·누적·하루 횟수는 <b>지금 금고에 바로</b> 적용 · 나머지는 <b>새 금고부터</b> 적용<br>'
-      +'지금 금고: '+R.len+'자리'+(R.dup?'(중복)':'')+' · 참가비 '+fE(R.fee)+' · 누적 '+R.add+'유로 · 하루 '+R.daily+'회 · '+(R.hint==='s'?'맞은 개수만':'스트라이크+볼')+' · '+(R.reveal==='hidden'?'번호 숨김':'번호 공개')+' · 단서 '+({daily:'매일','2day':'이틀마다',off:'없음'}[R.clue])+'</div>'
+      +'<div style="font-size:.68rem;color:var(--g500);margin:.35rem 0 .45rem;line-height:1.5;">참가비·누적·하루 횟수·공개 기록은 <b>지금 금고에 바로</b> 적용 · 나머지는 <b>새 금고부터</b> 적용<br>'
+      +'번호 50% 공개: 맞은 숫자는 절대 안 보여주고, 틀린 자리 숫자 중에서만 절반을 보여줘요 (추리에 거의 도움 안 됨)<br>'
+      +'지금 금고: '+R.len+'자리'+(R.dup?'(중복)':'')+' · 참가비 '+fE(R.fee)+' · 누적 '+R.add+'유로 · 하루 '+R.daily+'회 · '+(R.hint==='s'?'맞은 개수만':'스트라이크+볼')+' · '+({hidden:'번호 숨김',half:'번호 50% 공개',all:'번호 공개'}[R.reveal])+' · 단서 '+({daily:'매일','2day':'이틀마다',off:'없음'}[R.clue])+'</div>'
       +'<button class="btn bsm bs" style="width:100%;margin-bottom:.45rem;" onclick="window.vaultSaveCfg()">💾 설정 저장</button>'
       +'</div>'
       +'<button class="btn bp" style="width:100%;font-weight:800;" onclick="window.vaultOpenNew()">🔐 새 금고 열기 ('+C.len+'자리 · 시작 '+fE(C.base)+')</button>'
@@ -4138,7 +4157,8 @@ function rVault(el){
     +'<div style="font-size:.78rem;line-height:1.65;margin-top:.45rem;">'
     +'• 비밀번호는 <b>숫자 '+R.len+'개</b>'+(R.dup?' (같은 숫자가 여러 번 나올 수 있어요)':' (같은 숫자는 두 번 나오지 않아요)')+'<br>'
     +ruleHint
-    +(hidden?'• 내 도전 번호와 결과는 나만 볼 수 있어요. 친구들에겐 이름과 맞은 개수만 보여요<br>':'• 모든 도전과 힌트가 공개돼요<br>')
+    +(half?'• 친구들의 도전 번호는 <b>절반만</b> 보여요 (예: 12*4**). 내 번호는 나만 전부 볼 수 있어요<br>'
+      :hidden?'• 내 도전 번호와 결과는 나만 볼 수 있어요. 친구들에겐 이름과 맞은 개수만 보여요<br>':'• 모든 도전과 힌트가 공개돼요<br>')
     +(R.clue!=='off'?'• '+(R.clue==='2day'?'이틀마다':'매일(평일)')+' 아침 단서가 하나씩 공개돼요<br>':'')
     +'• 도전 1회 '+fE(R.fee)+' · 1인 하루 '+R.daily+'회 · 도전할 때마다 금고 상금 +'+R.add+'유로'+(R.add<R.fee?' (나머지 '+(R.fee-R.add)+'유로는 사라져요)':'')+'<br>'
     +'• '+R.len+'개를 모두 맞히면 금고 속 상금을 전부 가져가요'
@@ -4158,7 +4178,9 @@ function rVault(el){
       const idx=tries.indexOf(t)+1;
       const win=t.s===R.len;
       const showNum=!hidden||t.n===myName||seeAll||solved||win;
-      const num=showNum?escHtml(vaultGuess(t)):'<span class="vault-mask">'+'•'.repeat(R.len)+'</span>';
+      const num=showNum?escHtml(vaultGuess(t))
+        :(half?'<span class="vault-half">'+escHtml(vaultPartial(t,codeForMask))+'</span>'
+              :'<span class="vault-mask">'+'•'.repeat(R.len)+'</span>');
       h+='<div class="vault-row'+(t.n===myName?' me':'')+(win?' win':'')+'">'
         +'<span class="vault-no">#'+idx+'</span>'
         +'<span class="vault-who">'+escHtml(stuEmoji(t.n))+' '+escHtml(t.n)+'</span>'
@@ -4206,7 +4228,7 @@ window.vaultSubmit=async function(){
   const fee=R.fee;
   if(g.length!==R.len||!/^\d+$/.test(g)||(!R.dup&&new Set(g.split('')).size!==R.len)){showToast(R.dup?'숫자 '+R.len+'개를 눌러주세요.':'서로 다른 숫자 '+R.len+'개를 골라주세요.');return;}
   if(vaultTodayCount(v,cu.name)>=R.daily){showToast('오늘 도전은 끝났어요. 내일 다시 도전하세요!');return;}
-  const hiddenMode=R.reveal==='hidden';
+  const hiddenMode=R.reveal!=='all';
   const gx=_enc([g]);
   const sameTry=t=>hiddenMode?(t.n===cu.name&&(t.gx===gx||t.g===g)):(vaultGuess(t)===g);
   if(vaultTries(v).some(sameTry)){showToast(hiddenMode?'이미 도전했던 번호예요. 내 기록을 확인해보세요!':'이미 누군가 도전한 번호예요. 기록을 확인해보세요!');return;}
@@ -4237,14 +4259,14 @@ window.vaultSubmit=async function(){
       const tr=cur.tries||{};
       const all=Object.values(tr).filter(Boolean);
       if(all.filter(t=>t.n===name&&t.d===today).length>=CR.daily){ fail='limit'; return; }
-      const dupHit=CR.reveal==='hidden'?all.some(t=>t.n===name&&(t.gx===gx||t.g===g)):all.some(t=>vaultGuess(t)===g);
+      const dupHit=CR.reveal!=='all'?all.some(t=>t.n===name&&(t.gx===gx||t.g===g)):all.some(t=>vaultGuess(t)===g);
       if(dupHit){ fail='dup'; return; }
       const code=vaultCode(cur);
       if(code.length!==CR.len||g.length!==CR.len){ fail='closed'; return; }
       const sb=vaultSB(g,code);
       const rec={n:name,s:sb.s,d:today,at:Date.now()};
       if(CR.hint!=='s') rec.b=sb.b;
-      if(CR.reveal==='hidden') rec.gx=gx; else rec.g=g;
+      if(CR.hint==='s'||CR.reveal!=='all') rec.gx=gx; else rec.g=g; // 새 방식 금고는 항상 암호화
       tr[tid]=rec;
       cur.tries=tr;
       cur.pot=(parseFloat(cur.pot)||CR.base)+CR.add;
@@ -4291,7 +4313,7 @@ window.vaultSaveCfg=async function(){
   const g=id=>parseInt((document.getElementById(id)||{}).value);
   const sv=id=>(document.getElementById(id)||{}).value;
   const c={len:g('vaultCfgLen'),base:g('vaultCfgBase'),fee:g('vaultCfgFee'),add:g('vaultCfgAdd'),daily:g('vaultCfgDaily'),
-           dup:sv('vaultCfgDup')!=='0', hint:sv('vaultCfgHint')==='sb'?'sb':'s', reveal:sv('vaultCfgReveal')==='all'?'all':'hidden',
+           dup:sv('vaultCfgDup')!=='0', hint:sv('vaultCfgHint')==='sb'?'sb':'s', reveal:['hidden','half','all'].includes(sv('vaultCfgReveal'))?sv('vaultCfgReveal'):'hidden',
            clue:['daily','2day','off'].includes(sv('vaultCfgClue'))?sv('vaultCfgClue'):'daily'};
   if(!(c.len>=4&&c.len<=10)){showToast('자리 수는 4~10 사이로 입력하세요.');return;}
   if(!(c.base>=0)){showToast('시작 상금을 올바르게 입력하세요.');return;}
@@ -4307,11 +4329,12 @@ window.vaultSaveCfg=async function(){
         const R=vaultRules(cur);
         cur.len=R.len; cur.base=R.base;
         cur.fee=c.fee; cur.add=c.add; cur.daily=c.daily;
+        if(cur.hint) cur.reveal=c.reveal; // 공개 방식도 즉시 (새 방식 금고만 — 번호가 암호화돼 있음)
       }
       return cur;
     });
     if(tx.committed) state.vault=tx.snapshot.val();
-    showToast('💾 저장! 참가비·누적·횟수는 바로, 나머지는 새 금고부터 적용돼요.');
+    showToast('💾 저장! 참가비·누적·횟수·공개 기록은 바로, 나머지는 새 금고부터 적용돼요.');
     rVault(document.getElementById('tab-vault'));
   }catch(e){ console.error(e); showToast('저장 실패'); }
 };
@@ -4327,7 +4350,7 @@ window.vaultOpenNew=function(){
   openModal('🔐 새 금고 열기','<div style="text-align:center;padding:.4rem 0;"><div style="font-size:2.4rem;">🔐</div>'
     +'<div style="font-weight:800;margin:.3rem 0;">새 비밀번호로 금고를 엽니다</div>'
     +'<div style="font-size:.8rem;color:var(--g500);line-height:1.55;">'+C.len+'자리'+(C.dup?'(숫자 중복 있음)':'')+' · 시작 상금 '+fE(C.base)+' · 참가비 '+fE(C.fee)+' · 도전할 때마다 '+C.add+'유로 누적<br>'
-    +(C.hint==='s'?'힌트: 맞은 개수만':'힌트: 스트라이크+볼')+' · '+(C.reveal==='hidden'?'번호 숨김':'번호 공개')+' · 단서 '+({daily:'매일','2day':'이틀마다',off:'없음'}[C.clue])+'</div>'+warn+'</div>',
+    +(C.hint==='s'?'힌트: 맞은 개수만':'힌트: 스트라이크+볼')+' · '+({hidden:'번호 숨김',half:'번호 50% 공개',all:'번호 공개'}[C.reveal])+' · 단서 '+({daily:'매일','2day':'이틀마다',off:'없음'}[C.clue])+'</div>'+warn+'</div>',
   [{l:'새 금고 열기',c:open&&n>0?'bdan':'bsuc',f:async()=>{
     try{
       const tx=await runTransaction(ref(db,ROOT+'/vault'),cur=>{
